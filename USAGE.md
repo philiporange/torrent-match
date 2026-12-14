@@ -1,122 +1,264 @@
-# Torrent Content Detector - Detailed Usage Guide
+# torrent_match Usage Guide
 
-Complete guide to using the Torrent Content Detector for media identification and dataset processing.
-
-## New Features
-
-- **Automatic LLM Fallback**: When consensus confidence is low, the system automatically invokes the LLM parser for a second attempt
-- **Parser Selection**: Choose specific parsers to use (e.g., only PTN and LLM) instead of running all parsers
-
-## Available Tools
-
-The project includes three main scripts:
-
-1. **`torrent_detector` module** - Python library for media detection
-   - Use in your own Python code
-   - Provides `TorrentContentDetector` class
-
-2. **`process_dataset.py`** - Process torrent datasets
-   - Reads `dataset.json` with torrent metadata
-   - Outputs id/input/output structure with detection results
-   - Supports batch processing with periodic saves
-
-3. **`analyse_dataset.py`** - Analyze processed datasets
-   - Generates comprehensive statistics and metrics
-   - Detects discrepancies and quality issues
-   - Provides parser performance analysis
-
-4. **`test.py`** - Test suite
-   - Validates detector functionality
-   - Tests all parser implementations
+Practical reference for the `torrent-match` CLI, `torrent_match` and `torrent_detector` Python APIs, environment configuration, dataset scripts, and troubleshooting.
 
 ## Table of Contents
 
-- [Basic Detection](#basic-detection)
-- [Parsing Torrent Files](#parsing-torrent-files)
-- [Output Modes](#output-modes)
-- [Media Types](#media-types)
-- [Confidence Scoring](#confidence-scoring)
-- [Automatic LLM Fallback](#automatic-llm-fallback)
-- [Parser Selection](#parser-selection)
-- [TMDB Integration](#tmdb-integration)
-- [Dataset Processing](#dataset-processing)
-- [Dataset Analysis](#dataset-analysis)
-- [API Reference](#api-reference)
+- [CLI Reference](#cli-reference)
+- [Python Library API](#python-library-api)
+- [Parsing `.torrent` Files](#parsing-torrent-files)
+- [Output Modes & Data Models](#output-modes--data-models)
+- [Media Types & Confidence Scoring](#media-types--confidence-scoring)
+- [Parser Selection & LLM Fallback](#parser-selection--llm-fallback)
+- [TMDB Validation & Enrichment](#tmdb-validation--enrichment)
+- [Environment Variables](#environment-variables)
+- [Dataset & Analysis Scripts](#dataset--analysis-scripts)
+- [Testing](#testing)
+- [Troubleshooting](#troubleshooting)
 
-## Basic Detection
+## CLI Reference
 
-### Simple Movie Detection
+Invoke via the installed `torrent-match` command or `python -m torrent_match`.
+
+Global flags must be passed **before** the subcommand:
+
+```bash
+torrent-match --version
+torrent-match -v identify "The.Matrix.1999.1080p"
+```
+
+Global options:
+- `--version` — Print CLI version (`0.1.0`) and exit
+- `-v`, `--verbose` — Enable verbose diagnostic logging
+
+### `identify` — Identify a single torrent
+
+```bash
+torrent-match identify "The.Matrix.1999.1080p.BluRay.x264"
+torrent-match identify "Breaking.Bad.S01" --files ep1.mkv ep2.mkv --detail
+torrent-match identify --torrent-file /path/to/file.torrent --json
+torrent-match identify "Movie.2023" --parsers "guessit,ptn" --enricher
+```
+
+Arguments and options:
+- `name` — Torrent name to identify (optional; ignored when `--torrent-file` is set)
+- `--torrent-file PATH` — Decode and match a `.torrent` file directly
+- `--files FILE [FILE ...]` — Optional file paths associated with the torrent (ignored when `--torrent-file` is set)
+- `--detail` — Include detailed metadata and print output as JSON
+- `--json` — Print output as JSON
+- `--enricher` — Enable TMDB enricher for additional metadata (requires `TMDB_API_KEY`)
+- `--parsers LIST` — Comma-separated parser names (`guessit`, `ptn`, `rebulk`, `regex`, `llm`)
+
+### `batch` — Process a list of torrent names
+
+Reads one torrent name per line from a text file and writes a JSON array of `{"input": ..., "output": ...}` objects.
+
+```bash
+torrent-match batch torrents.txt --output results.json --workers 10
+torrent-match batch torrents.txt --parsers "guessit,ptn" --detail
+```
+
+Arguments and options:
+- `input` — Path to text file with one torrent name per line
+- `-o`, `--output PATH` — Output JSON file path (default: stdout)
+- `--detail` — Include detailed metadata in each result
+- `--workers N` — Parallel worker threads (default: `5`)
+- `--enricher` — Enable TMDB enricher
+- `--parsers LIST` — Comma-separated parser names
+
+### `process-dataset` — Process a JSON dataset
+
+Processes a dataset JSON file (see `dataset.md`) into an `id`/`input`/`output` structure with periodic checkpoint saves.
+
+```bash
+torrent-match process-dataset dataset.json \
+  --output /tmp/torrent_match/processed_dataset.json \
+  --limit 1000 \
+  --save-interval 100
+```
+
+Arguments and options:
+- `dataset` — Path to input dataset JSON file
+- `-o`, `--output PATH` — Output JSON file (default: `/tmp/torrent_match/processed_dataset.json`)
+- `--limit N` — Limit number of samples processed
+- `--save-interval N` — Save intermediate output every `N` samples (default: `1000`)
+- `--enricher` — Request TMDB enricher
+
+### `analyze` — Analyze processed dataset results
+
+```bash
+torrent-match analyze /tmp/torrent_match/processed_dataset.json \
+  --output /tmp/torrent_match/analysis.json \
+  --min-confidence 0.8
+```
+
+Arguments and options:
+- `input` — Path to processed dataset JSON
+- `-o`, `--output PATH` — Output analysis JSON (default: `/tmp/torrent_match/analysis.json`)
+- `--min-confidence FLOAT` — Minimum confidence threshold for flagging discrepancies (default: `0.8`)
+
+### `test` — Run dataset evaluation script
+
+```bash
+torrent-match test --dataset dataset.json --limit 100
+```
+
+Options:
+- `--dataset PATH` — Path to dataset JSON (default: `dataset.json`)
+- `--limit N` — Limit number of test samples
+
+## Python Library API
+
+### Convenience functions (`torrent_match`)
+
+These use a shared default `TorrentMatcher` instance unless `parsers` is specified (in which case a new `TorrentMatcher` is created).
+
+```python
+from torrent_match import match, match_batch, match_from_sample, match_torrent_file
+
+# Single match (returns MediaIdentification, or dict when detail=True)
+result = match(
+    "The.Matrix.1999.1080p.BluRay.x264",
+    files=None,
+    detail=False,
+    parsers=None,
+)
+
+# Batch match (list of names or list of (name, files) tuples)
+results = match_batch(
+    ["Inception.2010.1080p", "Breaking.Bad.S05E14.720p"],
+    max_workers=5,
+    show_progress=True,
+    detail=False,
+    parsers=None,
+)
+
+# Match a DatasetSample
+sample_result = match_from_sample(sample, detail=False, parsers=None)
+
+# Match a .torrent file directly
+torrent_result = match_torrent_file("/path/to/file.torrent", detail=False, parsers=None)
+```
+
+### `TorrentMatcher` (`torrent_match`)
+
+High-level wrapper that reads defaults from environment variables (`TMDB_API_KEY`, `LLM_API_KEY`, `LLM_API_ENDPOINT`, `LLM_MODEL`, `USE_LLM_FALLBACK`, `VERBOSE`).
+
+```python
+from torrent_match import TorrentMatcher
+
+matcher = TorrentMatcher(
+    tmdb_api_key=None,           # Falls back to TMDB_API_KEY
+    enable_enricher=False,
+    use_llm_fallback=False,      # Also enabled if USE_LLM_FALLBACK is truthy
+    llm_api_key=None,            # Falls back to LLM_API_KEY
+    llm_api_endpoint=None,       # Falls back to LLM_API_ENDPOINT
+    llm_model=None,              # Falls back to LLM_MODEL
+    cache_db_path=None,          # Default: "/tmp/torrent_match_cache.db"
+    enricher_cache_path=None,    # Default: "/tmp/torrent_match/tmdb.sqlite"
+    verbose=False,
+    parsers=None,                # Default: all non-LLM parsers (+ LLM if fallback enabled)
+)
+```
+
+Methods:
+- `match(torrent_name, files=None, detail=False) -> MediaIdentification | Dict[str, Any]`
+- `match_torrent_file(torrent_file, detail=False) -> MediaIdentification | Dict[str, Any]`
+- `match_batch(torrents, max_workers=5, show_progress=True, detail=False) -> List[MediaIdentification | Dict[str, Any]]`
+- `match_from_sample(sample, detail=False) -> MediaIdentification | Dict[str, Any]`
+
+`files` accepts either a list of file path strings or a list of dicts with `path` (or `name`) and `length` (or `size`) keys. Providing file sizes enables `FileStructureDetector` and TV `EpisodeExtractor`.
+
+### `TorrentContentDetector` & `ParallelDetector` (`torrent_detector`)
+
+Lower-level orchestrator with explicit configuration (does not read env vars automatically).
 
 ```python
 from torrent_detector import TorrentContentDetector
+from torrent_detector.detector import ParallelDetector
 
-detector = TorrentContentDetector(tmdb_api_key="your_api_key")
-result = detector.identify("The.Matrix.1999.1080p.BluRay.x264-SPARKS")
-
-print(result.title)          # "The Matrix"
-print(result.year)           # 1999
-print(result.media_type)     # MediaType.MOVIE
-print(result.imdb_id)        # "tt0133093"
-print(result.confidence)     # ConfidenceLevel.HIGH
+detector = TorrentContentDetector(
+    tmdb_api_key=None,
+    llm_api_key=None,
+    llm_api_endpoint=None,
+    llm_model=None,
+    cache_db_path="/tmp/torrent_interpret.db",
+    use_llm_fallback=False,
+    enable_caching=True,
+    enable_enricher=False,
+    enricher_cache_path="/tmp/torrent_match/tmdb.sqlite",
+    enricher_use_local_cache=True,
+    enricher_min_popularity=10.0,
+    parsers=None,
+)
 ```
 
-### TV Show Detection
+Methods:
+- `identify(torrent_name, files=None) -> MediaIdentification`
+- `identify_from_sample(sample) -> MediaIdentification`
+- `identify_batch(torrents, max_workers=5, show_progress=True) -> List[MediaIdentification]`
+- `process_dataset_samples(samples, max_workers=5, show_progress=True) -> List[Dict[str, Any]]`
+
+`ParallelDetector` subclasses `TorrentContentDetector` with a configurable default `max_workers` (default `10`).
+
+## Parsing `.torrent` Files
+
+`torrent_match` includes a bencode decoder (`torrent_match.torrent_file_parser`) that extracts the declared display name and file layout (`path` and `length` entries) from single-file and multi-file `.torrent` files.
 
 ```python
-# Single episode
-result = detector.identify("Breaking.Bad.S05E14.720p.HDTV.x264-KILLERS")
-print(result.media_type)     # MediaType.TV_EPISODE
-print(result.season)         # 5
-print(result.episode)        # 14
+from torrent_match import (
+    match_torrent_file,
+    parse_torrent_file,
+    ParsedTorrent,
+    TorrentFileParsingError,
+)
 
-# Season pack
-result = detector.identify("Game.of.Thrones.S08.1080p.BluRay.x264-ROVERS")
-print(result.media_type)     # MediaType.TV_SEASON
-print(result.season)         # 8
+try:
+    parsed: ParsedTorrent = parse_torrent_file("/path/to/file.torrent")
+    print(parsed.name)
+    for entry in parsed.files:
+        print(entry["path"], entry["length"])
+
+    result = match_torrent_file("/path/to/file.torrent")
+    print(result.title, result.media_type.value)
+except TorrentFileParsingError as exc:
+    print(f"Could not parse torrent file: {exc}")
 ```
 
-## Parsing Torrent Files
+## Output Modes & Data Models
 
-The `torrent_match` package can now read `.torrent` files directly, exposing the
-declared display name and file layout so matching automatically benefits from
-the bundled file structure.
+### `MediaIdentification`
+
+Fields and properties:
+- `imdb_id`: `Optional[str]`
+- `tmdb_id`: `Optional[int]`
+- `title`: `str`
+- `year`: `Optional[int]`
+- `media_type`: `MediaType`
+- `medium`: `str` (`"MOVIE"`, `"TV"`, or `"UNKNOWN"`)
+- `season`: `Optional[int]` (may be a list when multiple seasons are parsed)
+- `episode`: `Optional[int]` (may be a list for multi-episode releases)
+- `confidence`: `ConfidenceLevel`
+- `confidence_value`: `float` (`0.9`, `0.7`, `0.5`, or `0.3`)
+- `parser_used`: `str`
+- `tmdb_match`: `bool`
+- `metadata`: `Dict[str, Any]`
+
+### Simple vs. Detailed Dictionary Output
 
 ```python
-from torrent_match import match_torrent_file, parse_torrent_file
-
-# Identify a torrent using the bundled metadata
-result = match_torrent_file("/path/to/file.torrent")
-print(result.title)
-print(result.media_type)
-
-# Access the raw parsed contents
-parsed = parse_torrent_file("/path/to/file.torrent")
-print(parsed.name)
-print(parsed.files[0]["path"], parsed.files[0]["length"])
+simple = result.to_dict()          # detail=False (default)
+detailed = result.to_dict(detail=True)
 ```
 
-CLI users can achieve the same with:
+Simple output (`detail=False`):
 
-```bash
-torrent-match identify --torrent-file /path/to/file.torrent --detail
-```
-
-## Output Modes
-
-### Simple Mode (Default)
-
-```python
-result = detector.identify("The.Dark.Knight.2008.1080p")
-output = result.to_dict()  # or result.to_dict(detail=False)
-```
-
-Output:
 ```json
 {
-  "imdb_id": "tt0468569",
-  "tmdb_id": 155,
-  "title": "The Dark Knight",
-  "year": 2008,
+  "imdb_id": "tt0133093",
+  "tmdb_id": 603,
+  "title": "The Matrix",
+  "year": 1999,
   "media_type": "movie",
   "medium": "MOVIE",
   "confidence": 0.9,
@@ -124,495 +266,168 @@ Output:
 }
 ```
 
-### Detailed Mode
+For TV content (`medium == "TV"`), `season` and `episode` keys are also included at the top level.
 
-```python
-output = result.to_dict(detail=True)
-```
+Detailed output (`detail=True`) adds a `detail` object containing `parser_used`, `confidence_level`, and all entries from `result.metadata` (such as `consensus`, `title_confidence`, TMDB fields like `overview`/`genres`/`vote_average`/`runtime`, `episodes`/`episode_summary` for TV torrents with file sizes, and `llm_fallback`/`original_confidence` when fallback ran).
 
-Adds a `detail` section with full metadata:
-- Parser consensus information
-- Title confidence voting details
-- TMDB metadata (overview, genres, ratings, runtime)
-- Episode extraction (for TV content)
+## Media Types & Confidence Scoring
 
-## Media Types
+### `MediaType` values
 
-| Type | Description |
-|------|-------------|
-| `movie` | Single movie |
-| `tv_episode` | Single TV episode (S01E05) |
-| `tv_season` | Complete season pack |
-| `tv_multi_season` | Multiple seasons |
-| `tv_show` | Generic TV content |
+| Enum | Value | Description |
+|---|---|---|
+| `MediaType.MOVIE` | `"movie"` | Single movie |
+| `MediaType.TV_EPISODE` | `"tv_episode"` | Single TV episode (e.g. `S01E05`) |
+| `MediaType.TV_SEASON` | `"tv_season"` | Complete season pack |
+| `MediaType.TV_MULTI_SEASON` | `"tv_multi_season"` | Multiple seasons or complete series |
+| `MediaType.TV_SHOW` | `"tv_show"` | General TV content |
+| `MediaType.UNKNOWN` | `"unknown"` | Unclassified |
 
-The `medium` field provides simplified "TV" or "MOVIE" classification.
+### Confidence scoring
 
-## Confidence Scoring
+Title confidence is computed in `torrent_detector/title_confidence.py` from weighted parser agreement, top-tier parser coverage (parsers with weight `>= 0.8`), and parser diversity:
 
-Confidence is based purely on parser agreement:
+- Parser weights (`PARSER_TRUST`): `GuessIt` (`1.0`), `PTN` (`0.85`), `ReBulk` (`0.6`), `LLM` (`0.5`), `Regex` (`0.15`).
+- Raw score bucketing (`bucket_confidence_level`):
+  - `ConfidenceLevel.HIGH` (`0.9`): raw score `>= 0.85`
+  - `ConfidenceLevel.MEDIUM` (`0.7`): raw score `>= 0.65`
+  - `ConfidenceLevel.LOW` (`0.5`): raw score `>= 0.40`
+  - `ConfidenceLevel.VERY_LOW` (`0.3`): raw score `< 0.40`
 
-```python
-print(result.confidence_value)  # 0.9 (numeric)
-print(result.confidence)        # ConfidenceLevel.HIGH
-```
+## Parser Selection & LLM Fallback
 
-**Levels:**
-- HIGH (0.85-1.0): All/most parsers agree
-- MEDIUM (0.70-0.84): Good agreement
-- LOW (0.50-0.69): Some disagreement
-- VERY_LOW (<0.50): Significant disagreement
+### Selecting specific parsers
 
-## Automatic LLM Fallback
-
-When the consensus confidence is **LOW** or **VERY_LOW**, the system automatically invokes the LLM parser (if configured) as a fallback. This provides a second chance for difficult or ambiguous torrent names.
-
-### Enabling LLM Fallback
-
-```python
-from torrent_detector import TorrentContentDetector
-
-# Initialize with LLM fallback enabled
-detector = TorrentContentDetector(
-    tmdb_api_key="your_tmdb_key",
-    llm_api_key="your_llm_key",
-    llm_api_endpoint="https://openrouter.ai/api/v1",
-    llm_model="google/gemini-2.0-flash-exp",
-    use_llm_fallback=True  # Enable automatic fallback
-)
-
-# LLM will be automatically invoked if regular parsers have low confidence
-result = detector.identify("matrix 1999 movie")
-
-# Check if LLM fallback was used
-if result.metadata.get('llm_fallback'):
-    print("LLM fallback was used!")
-    original = result.metadata['original_confidence']
-    print(f"Original confidence: {original['level']} ({original['score']:.2f})")
-```
-
-### Using TorrentMatcher with LLM Fallback
-
-```python
-from torrent_match import TorrentMatcher
-
-matcher = TorrentMatcher(
-    use_llm_fallback=True,  # Enable automatic LLM fallback
-    verbose=True
-)
-
-result = matcher.match("ambiguous.torrent.name")
-```
-
-### How It Works
-
-1. All non-LLM parsers run and produce a consensus result
-2. Confidence is calculated based on parser agreement
-3. If confidence is LOW or VERY_LOW:
-   - LLM parser is automatically invoked
-   - LLM result replaces the low-confidence consensus
-   - Original confidence is preserved in metadata
-4. If LLM succeeds, result is validated with TMDB (if available)
-5. Final result has MEDIUM confidence (trusting LLM moderately)
-
-### Environment Variables
-
-```bash
-# For OpenRouter (recommended, cheaper)
-export LLM_API_KEY="your_openrouter_api_key"
-export LLM_API_ENDPOINT="https://openrouter.ai/api/v1"
-export LLM_MODEL="google/gemini-2.0-flash-exp"
-
-# For OpenAI
-export LLM_API_KEY="your_openai_api_key"
-export LLM_API_ENDPOINT="https://api.openai.com/v1"
-export LLM_MODEL="gpt-4o-mini"
-
-# Enable LLM fallback globally
-export USE_LLM_FALLBACK=true
-```
-
-## Parser Selection
-
-You can specify which parsers to use instead of running all of them. This is useful for:
-- Testing specific parsers
-- Faster processing with fewer parsers
-- Using only the most reliable parsers
-- Using only the LLM parser for difficult cases
-
-### Available Parsers
-
-- **`guessit`** - Most reliable for title extraction (weight: 1.0)
-- **`ptn`** - Very good secondary parser (weight: 0.8)
-- **`rebulk`** - Decent pattern matching (weight: 0.6)
-- **`regex`** - Basic fallback parser (weight: 0.2)
-- **`llm`** - AI-powered parser for edge cases (weight: 0.5)
-
-### Using Specific Parsers
+Valid parser names are `guessit`, `ptn`, `rebulk`, `regex`, and `llm`.
 
 ```python
 from torrent_match import match, TorrentMatcher
 
-# Use only PTN and GuessIt
-result = match("Movie.2023.1080p", parsers=['ptn', 'guessit'])
+# Fast two-parser consensus
+result = match("Inception.2010.1080p", parsers=["guessit", "ptn"])
 
-# Use only LLM parser
-result = match("ambiguous title", parsers=['llm'])
-
-# Use GuessIt, ReBulk, and Regex
-result = match("Show.S01E01", parsers=['guessit', 'rebulk', 'regex'])
+# Configure at matcher level
+matcher = TorrentMatcher(parsers=["guessit", "ptn", "rebulk"])
+result = matcher.match("Breaking.Bad.S05E14.720p")
 ```
 
-### With TorrentMatcher
+### Automatic LLM fallback
+
+In `TorrentContentDetector.identify()`, all enabled non-LLM parsers run first to form a consensus. If the resulting `confidence` is `LOW` or `VERY_LOW` and `LLMParser` is present in the pipeline, the LLM parser is invoked as a fallback:
+
+- If TMDB validation succeeds on the LLM result, the TMDB-validated result is returned.
+- Otherwise, the LLM result is returned with `ConfidenceLevel.MEDIUM` and `tmdb_match=False`.
+- In both cases, `parser_used` is `"LLM (fallback)"`, `metadata["llm_fallback"]` is `True`, and `metadata["original_confidence"]` stores the pre-fallback `level` and `score`.
+
+Note: `LLMParser` is skipped during the primary non-LLM consensus loop and only runs during the fallback step, so pair `'llm'` with at least one non-LLM parser and enable `use_llm_fallback=True` (or `USE_LLM_FALLBACK=true`) with `LLM_API_KEY` set.
 
 ```python
 from torrent_match import TorrentMatcher
-
-# Create matcher with specific parsers
-matcher = TorrentMatcher(parsers=['guessit', 'ptn'])
-
-# All matches use only these parsers
-result1 = matcher.match("Movie.2023")
-result2 = matcher.match("Show.S01E01")
-
-# Batch processing with specific parsers
-results = matcher.match_batch([
-    "Movie1.2023",
-    "Movie2.2022"
-])
-```
-
-### With TorrentContentDetector
-
-```python
-from torrent_detector import TorrentContentDetector
-
-# Create detector with specific parsers
-detector = TorrentContentDetector(
-    tmdb_api_key="your_key",
-    parsers=['guessit', 'ptn', 'llm']
-)
-
-result = detector.identify("Torrent.Name.2023")
-```
-
-### Command Line
-
-```bash
-# Use only PTN parser
-torrent-match identify "Movie.2023" --parsers "ptn"
-
-# Use PTN and LLM
-torrent-match identify "Movie.2023" --parsers "ptn,llm"
-
-# Batch processing with specific parsers
-torrent-match batch torrents.txt --parsers "guessit,ptn" --output results.json
-```
-
-### Best Practices
-
-1. **Default (all parsers)**: Best for accuracy, uses consensus
-2. **GuessIt + PTN**: Fast and reliable for most torrents
-3. **LLM only**: For very difficult/ambiguous names (requires API key)
-4. **PTN + LLM**: Good balance of speed and handling edge cases
-
-## TMDB Integration
-
-```python
-detector = TorrentContentDetector(tmdb_api_key="your_api_key")
-result = detector.identify("Inception.2010")
-
-print(result.imdb_id)       # "tt1375666"
-print(result.tmdb_id)       # 27205
-print(result.tmdb_match)    # True
-```
-
-Metadata in detailed mode:
-```python
-output = result.to_dict(detail=True)
-metadata = output["detail"]
-
-print(metadata["overview"])
-print(metadata["genres"])
-print(metadata["vote_average"])
-print(metadata["runtime"])
-```
-
-## Dataset Processing
-
-### Process Dataset
-
-```bash
-python process_dataset.py \
-  --dataset dataset.json \
-  --output /tmp/processed_dataset.json \
-  --limit 1000 \
-  --save-interval 100
-```
-
-**Input format:**
-```json
-[
-  {
-    "name": "Torrent.Name.2020.1080p",
-    "size": 8589934592,
-    "imdb_id": "tt1234567",
-    "type": "movie",
-    "files": [...],
-    "sample_id": "unique_id"
-  }
-]
-```
-
-**Output format:**
-```json
-{
-  "id": "unique_id",
-  "input": { /* original dataset entry */ },
-  "output": { /* detection result with detail=True */ }
-}
-```
-
-## Dataset Analysis
-
-```bash
-python analyse_dataset.py \
-  --input /tmp/processed_dataset.json \
-  --output /tmp/analysis_results.json
-```
-
-**Analysis metrics:**
-- Detection accuracy (IMDB match rate, type match rate)
-- File structure analysis
-- Episode extraction statistics
-- Parser performance
-- Confidence distribution
-- Discrepancy detection
-
-## API Reference
-
-### TorrentContentDetector
-
-```python
-detector = TorrentContentDetector(
-    tmdb_api_key: Optional[str] = None,
-    llm_api_key: Optional[str] = None,
-    llm_api_endpoint: Optional[str] = None,
-    llm_model: Optional[str] = None,
-    cache_db_path: str = "/tmp/torrent_interpret.db",
-    use_llm_fallback: bool = False,
-    enable_caching: bool = True,
-    enable_enricher: bool = False,
-    enricher_cache_path: str = "/tmp/torrent_match/tmdb.sqlite",
-    enricher_use_local_cache: bool = True,
-    enricher_min_popularity: float = 10.0,
-    parsers: Optional[List[str]] = None
-)
-```
-
-**Parameters:**
-- `tmdb_api_key`: TMDB API key for validation and IMDB lookup
-- `llm_api_key`: LLM API key (OpenRouter or OpenAI)
-- `llm_api_endpoint`: LLM API endpoint URL
-- `llm_model`: LLM model name to use
-- `cache_db_path`: Path to cache database file
-- `use_llm_fallback`: Enable automatic LLM fallback for low confidence (default: False)
-- `enable_caching`: Enable result caching (default: True)
-- `enable_enricher`: Enable TMDB enricher for detailed metadata (default: False)
-- `enricher_cache_path`: Path to enricher cache database
-- `enricher_use_local_cache`: Use local cache for enricher (default: True)
-- `enricher_min_popularity`: Minimum popularity for enricher caching (default: 10.0)
-- `parsers`: Optional list of parser names to use (default: all parsers)
-  - Valid values: `['guessit', 'ptn', 'rebulk', 'regex', 'llm']`
-
-**Methods:**
-- `identify(name, files=None) -> MediaIdentification`
-- `identify_batch(items, max_workers=5) -> List[MediaIdentification]`
-
-### TorrentMatcher
-
-```python
-from torrent_match import TorrentMatcher
-
-matcher = TorrentMatcher(
-    tmdb_api_key: Optional[str] = None,
-    enable_enricher: bool = False,
-    use_llm_fallback: bool = False,
-    llm_api_key: Optional[str] = None,
-    llm_api_endpoint: Optional[str] = None,
-    llm_model: Optional[str] = None,
-    cache_db_path: Optional[str] = None,
-    enricher_cache_path: Optional[str] = None,
-    verbose: bool = False,
-    parsers: Optional[List[str]] = None
-)
-```
-
-**Parameters:**
-- `tmdb_api_key`: TMDB API key (falls back to TMDB_API_KEY env var)
-- `enable_enricher`: Enable TMDB enricher for detailed metadata
-- `use_llm_fallback`: Enable automatic LLM fallback for low confidence
-- `llm_api_key`: LLM API key (falls back to LLM_API_KEY env var)
-- `llm_api_endpoint`: LLM API endpoint (falls back to LLM_API_ENDPOINT env var)
-- `llm_model`: LLM model name (falls back to LLM_MODEL env var)
-- `cache_db_path`: Path to cache database
-- `enricher_cache_path`: Path to enricher cache database
-- `verbose`: Enable verbose logging
-- `parsers`: Optional list of parser names to use (default: all parsers)
-
-**Methods:**
-- `match(torrent_name, files=None, detail=False) -> MediaIdentification | Dict`
-- `match_batch(torrents, max_workers=5, show_progress=True, detail=False) -> List`
-- `match_torrent_file(torrent_file, detail=False) -> MediaIdentification | Dict`
-- `match_from_sample(sample, detail=False) -> MediaIdentification | Dict`
-
-### Convenience Functions
-
-```python
-from torrent_match import match, match_batch, match_torrent_file
-
-# Quick single match
-result = match(
-    torrent_name: str,
-    files: Optional[List] = None,
-    detail: bool = False,
-    parsers: Optional[List[str]] = None
-)
-
-# Batch matching
-results = match_batch(
-    torrents: List[str] | List[Tuple[str, List]],
-    max_workers: int = 5,
-    show_progress: bool = True,
-    detail: bool = False,
-    parsers: Optional[List[str]] = None
-)
-
-# Match from .torrent file
-result = match_torrent_file(
-    torrent_file: str | Path,
-    detail: bool = False,
-    parsers: Optional[List[str]] = None
-)
-```
-
-### MediaIdentification
-
-**Properties:**
-- `imdb_id`, `tmdb_id`, `title`, `year`
-- `media_type` (MediaType enum)
-- `season`, `episode` (for TV content)
-- `confidence` (ConfidenceLevel enum)
-- `confidence_value` (0.0-1.0)
-- `medium` ("TV" or "MOVIE")
-- `tmdb_match` (bool)
-
-**Methods:**
-- `to_dict(detail=False) -> Dict[str, Any]`
-
-## Environment Variables
-
-```bash
-export TMDB_API_KEY="your_tmdb_api_key"
-export LLM_API_KEY="your_llm_key"
-export LLM_API_ENDPOINT="https://openrouter.ai/api/v1"
-export LLM_MODEL="google/gemini-2.0-flash-exp"
-```
-
-## Best Practices
-
-1. **Always use TMDB API key** for IMDB ID recovery and validation
-2. **Enable LLM fallback** (`use_llm_fallback=True`) for better handling of difficult cases
-3. **Use parser selection** to optimize for your use case:
-   - Default (all parsers): Best accuracy, consensus-based
-   - GuessIt + PTN: Fast and reliable for most torrents
-   - LLM only: For very ambiguous names
-   - PTN + LLM: Balance of speed and edge case handling
-4. **Use `detail=True`** when you need full metadata, genres, and parser consensus info
-5. **Process large datasets** with periodic saving and batch processing
-6. **Check confidence levels** before trusting results:
-   - HIGH/MEDIUM: Generally trustworthy
-   - LOW/VERY_LOW: May need manual verification (unless LLM fallback succeeded)
-7. **Run analysis after processing** for quality metrics and discrepancy detection
-8. **Enable enricher** for comprehensive media metadata (cast, crew, ratings, etc.)
-9. **Use verbose mode** during development to see parser decisions and confidence scores
-
-## Complete Example
-
-```python
-from torrent_detector import TorrentContentDetector
-from torrent_match import match, TorrentMatcher
-
-# Example 1: Basic usage with all features
-detector = TorrentContentDetector(
-    tmdb_api_key="your_tmdb_key",
-    llm_api_key="your_llm_key",
-    llm_api_endpoint="https://openrouter.ai/api/v1",
-    llm_model="google/gemini-2.0-flash-exp",
-    use_llm_fallback=True,  # Enable automatic LLM fallback
-    enable_enricher=True,   # Enable rich metadata
-    parsers=['guessit', 'ptn', 'llm']  # Use specific parsers
-)
-
-# Process a movie
-movie = detector.identify("The.Matrix.1999.1080p.BluRay.x264-SPARKS")
-print(f"Movie: {movie.title} ({movie.year})")
-print(f"IMDB: {movie.imdb_id}")
-print(f"Confidence: {movie.confidence.name} ({movie.confidence_value:.2f})")
-
-# Check if LLM fallback was used
-if movie.metadata.get('llm_fallback'):
-    print("  → LLM fallback was used!")
-    original = movie.metadata['original_confidence']
-    print(f"  → Original confidence: {original['level']} ({original['score']:.2f})")
-
-# Process a TV episode
-episode = detector.identify("Breaking.Bad.S05E14.720p.HDTV.x264-KILLERS")
-print(f"\nTV Show: {episode.title} ({episode.year})")
-print(f"Season {episode.season}, Episode {episode.episode}")
-print(f"Type: {episode.media_type.value}")
-print(f"Confidence: {episode.confidence.name}")
-
-# Get detailed output
-detailed = episode.to_dict(detail=True)
-print(f"\nGenres: {detailed['detail']['genres']}")
-print(f"Overview: {detailed['detail']['overview'][:100]}...")
-if 'cast' in detailed['detail']:
-    print(f"Cast: {[actor['name'] for actor in detailed['detail']['cast'][:3]]}")
-
-# Example 2: Quick matching with parser selection
-print("\n--- Quick Matching ---")
-
-# Use only PTN and GuessIt for fast matching
-result = match("Inception.2010.1080p", parsers=['ptn', 'guessit'])
-print(f"Title: {result.title}, Year: {result.year}")
-
-# Use only LLM for difficult case
-result_llm = match("matrix 1999 movie", parsers=['llm'])
-print(f"LLM Result: {result_llm.title} ({result_llm.year})")
-
-# Example 3: Batch processing with automatic LLM fallback
-print("\n--- Batch Processing ---")
 
 matcher = TorrentMatcher(
     use_llm_fallback=True,
-    parsers=['guessit', 'ptn', 'llm'],
-    verbose=True
+    llm_api_key="your_api_key",
+    llm_api_endpoint="https://openrouter.ai/api/v1",
+    llm_model="google/gemini-2.5-flash-latest",
 )
-
-torrents = [
-    "The.Dark.Knight.2008.1080p",
-    "Breaking.Bad.S01E01.720p",
-    "ambiguous.movie.title.2023"
-]
-
-results = matcher.match_batch(torrents, max_workers=3, show_progress=True)
-
-for torrent, result in zip(torrents, results):
-    print(f"\n{torrent}")
-    print(f"  → {result.title} ({result.year})")
-    print(f"  → Confidence: {result.confidence.name}")
-    print(f"  → Parser: {result.parser_used}")
-    if result.metadata.get('llm_fallback'):
-        print(f"  → LLM fallback was used!")
+result = matcher.match("ambiguous.torrent.name")
+if result.metadata.get("llm_fallback"):
+    print("Original:", result.metadata["original_confidence"])
 ```
+
+## TMDB Validation & Enrichment
+
+### Standard validation (`TMDBValidator`)
+
+When `tmdb_api_key` (or `TMDB_API_KEY`) is provided, `TorrentContentDetector` initializes `TMDBValidator`, which validates parsed titles against TMDB, resolves `imdb_id` and `tmdb_id`, and caches lookups in a `redislite` database (`cache_db_path`). When TMDB matches, the canonical TMDB title is used in `result.title`.
+
+### Rich metadata enrichment (`TMDBEnricher`)
+
+Enable `enable_enricher=True` (with a valid `tmdb_api_key` and the local `tmdb` package installed) to populate extended metadata such as `overview`, `genres`, `runtime`, `vote_average`, `cast`, `crew`, `budget`, and `revenue` using a local SQLite cache (`enricher_cache_path`, default `/tmp/torrent_match/tmdb.sqlite`).
+
+```python
+from torrent_detector import TorrentContentDetector
+
+detector = TorrentContentDetector(
+    tmdb_api_key="your_api_key",
+    enable_enricher=True,
+    enricher_use_local_cache=True,
+    enricher_min_popularity=10.0,
+)
+result = detector.identify("The.Dark.Knight.2008.1080p.BluRay.x264")
+print(result.metadata.get("genres"))
+
+# Download and cache poster image
+poster_path = detector.tmdb_enricher.download_poster(result)
+```
+
+## Environment Variables
+
+| Variable | Used by | Description |
+|---|---|---|
+| `TMDB_API_KEY` | `TorrentMatcher`, `TMDBEnricher`, `scripts/process_dataset.py`, `scripts/test.py` | TMDB API key |
+| `LLM_API_KEY` | `TorrentMatcher`, `scripts/process_dataset.py`, `scripts/test.py` | OpenAI-compatible API key |
+| `LLM_API_ENDPOINT` | `TorrentMatcher`, `scripts/process_dataset.py`, `scripts/test.py` | API base URL (default: `https://api.openai.com/v1`) |
+| `LLM_MODEL` | `TorrentMatcher`, `scripts/process_dataset.py`, `scripts/test.py` | LLM model name |
+| `USE_LLM_FALLBACK` | `TorrentMatcher`, `scripts/process_dataset.py` | Truthy (`1`, `true`, `yes`, `on`) enables LLM fallback |
+| `VERBOSE` | `torrent_detector.verbose.init_from_env()` | Truthy (`1`, `true`, `yes`, `on`) enables verbose logs |
+
+Note: Cache paths (`cache_db_path`, `enricher_cache_path`) are configured via constructor parameters or CLI flags (`--cache-db` in `scripts/process_dataset.py`), not environment variables.
+
+## Dataset & Analysis Scripts
+
+### Dataset processing (`scripts/process_dataset.py`)
+
+```bash
+python scripts/process_dataset.py \
+  --dataset dataset.json \
+  --output /tmp/torrent_match/comprehensive_dataset.json \
+  --limit 1000 \
+  --save-interval 100 \
+  --cache-db /tmp/torrent_interpret_cache.db
+```
+
+### Dataset analysis (`scripts/analyse_dataset.py`)
+
+```bash
+python scripts/analyse_dataset.py \
+  --input /tmp/torrent_match/comprehensive_dataset.json \
+  --output /tmp/torrent_match/analysis_results.json \
+  --min-confidence 0.8
+```
+
+Outputs summary counts, IMDB/type match rates, file structure stats, episode extraction stats, parser performance, confidence distribution, media type breakdown, and flagged discrepancies.
+
+### Ensemble analysis (`analysis/run_analysis.py`)
+
+Evaluates individual detector accuracy and inter-detector agreement on a processed dataset:
+
+```bash
+python analysis/run_analysis.py /tmp/torrent_match/comprehensive_dataset.json
+```
+
+## Testing
+
+### Unit tests (`pytest`)
+
+```bash
+pytest
+```
+
+Configured in `pyproject.toml` to run `tests/` (`tests/test_matching.py`, `tests/test_torrent_file_parser.py`) with coverage reporting for `torrent_match` and `torrent_detector`.
+
+### Dataset evaluation script (`scripts/test.py`)
+
+```bash
+python scripts/test.py --limit 100 -v
+# or via CLI
+torrent-match test --dataset dataset.json --limit 100
+```
+
+## Troubleshooting
+
+- **`RuntimeError: No parsers available`**: Ensure parsing dependencies (`guessit`, `parse-torrent-title`, `rebulk`) are installed, or check that `--parsers` / `parsers` names are valid (`guessit`, `ptn`, `rebulk`, `regex`, `llm`).
+- **TMDB validation or enricher skipped**: Verify `TMDB_API_KEY` is set and the local `tmdb` package is importable. Enable verbose output (`-v` or `VERBOSE=1`) to inspect initialization warnings.
+- **LLM fallback not triggering**: Confirm `use_llm_fallback=True` (or `USE_LLM_FALLBACK=true`), `LLM_API_KEY` is set, and at least one non-LLM parser is active. LLM fallback only runs when consensus confidence is `LOW` or `VERY_LOW`.
+- **Stale TMDB cache entries**: Delete the `redislite` cache file (default `/tmp/torrent_match_cache.db` for `TorrentMatcher` or `/tmp/torrent_interpret.db` for `TorrentContentDetector`) or pass `enable_caching=False` to `TorrentContentDetector`.
+- **`.torrent` parsing error**: `TorrentFileParsingError` is raised when a file is missing, malformed bencode, or lacks an `info` dict with `name` and file entries.
